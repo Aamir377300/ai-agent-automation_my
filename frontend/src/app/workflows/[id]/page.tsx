@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { apiUrl } from "@/lib/api";
+import { validateWorkflow, ValidationError } from "@/utils/workflow-validation";
 
 interface CreateTaskModalProps {
   workflowId: string;
@@ -207,6 +208,7 @@ export default function WorkflowDetailPage() {
   const [selectedAgent, setSelectedAgent] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
   const { addToast } = useToast();
+  const [validationErrors, setValidationErrors] = useState<ValidationError[]>([]);
 
   function getStepStatus(stepId: string): "pending" | "completed" | "failed" {
     if (!latestTask?.stepResults) return "pending";
@@ -244,6 +246,67 @@ export default function WorkflowDetailPage() {
         setWorkflow(workflowData);
         const sortedTaskIds = [...normalizedTaskIds].reverse();
         setTasks(sortedTaskIds);
+
+        // Normalize backend steps → builder steps format for validation calculation
+        const stepsToValidate = (workflowData.metadata?.steps ?? []).map((s: any) => ({
+          id: s.stepId,
+          name: s.name,
+          type:
+            s.type === "delay"
+              ? "Delay"
+              : s.type === "http"
+                ? "HTTP"
+                : s.type === "condition"
+                  ? "Condition"
+                  : s.type === "switch"
+                    ? "Switch"
+                    : s.type === "document_query"
+                      ? "Document"
+                      : s.type === "file" ||
+                          s.type === "email" ||
+                          s.type === "browser"
+                        ? "Tool"
+                        : "LLM",
+          position: s.position || { x: 0, y: 0 },
+          useMemory: s.useMemory ?? false,
+          memoryTopK: s.memoryTopK ?? 5,
+          prompt: s.prompt ?? "",
+          url: s.url ?? "",
+          method: s.method ?? "GET",
+          body: s.body ?? "",
+          delay: s.type === "delay" ? (s.seconds ?? 0) : 0,
+          tool:
+            s.type === "file" || s.type === "email" || s.type === "browser"
+              ? s.type
+              : undefined,
+          to: s.to ?? "",
+          subject: s.subject ?? "",
+          text: s.text ?? "",
+          html: s.html ?? "",
+          action: s.action ?? "",
+          path: s.path ?? "",
+          content: s.content ?? "",
+          code: s.code ?? "",
+          documentId: s.documentId ?? "",
+          query: s.query ?? "",
+          topK: s.topK ?? 4,
+          conditionType: s.conditionType ?? "",
+          operator: s.operator ?? "",
+          value: s.value ?? "",
+          trueTarget: s.trueTarget ?? "",
+          falseTarget: s.falseTarget ?? "",
+          cases: s.cases ?? [],
+          defaultTarget: s.defaultTarget ?? "",
+        }));
+        
+        const edgesToValidate = (workflowData.metadata?.edges ?? []).map((e: any) => ({
+          ...e,
+          id: e.id || crypto.randomUUID(),
+          label: e.label || e.caseValue || e.condition?.toUpperCase() || "",
+        }));
+
+        const validation = validateWorkflow(stepsToValidate, edgesToValidate);
+        setValidationErrors(validation.errors);
 
         // Fetch latest task details
         if (sortedTaskIds.length > 0) {
@@ -458,6 +521,16 @@ export default function WorkflowDetailPage() {
               </Link>
               <Button
                 onClick={async () => {
+                  const criticalErrors = validationErrors.filter(e => e.severity === 'error');
+                  if (criticalErrors.length > 0) {
+                    addToast({
+                      type: "error",
+                      title: "Cannot Execute Workflow",
+                      description: `This workflow has ${criticalErrors.length} critical validation errors. Fix them in Configuration before running.`,
+                    });
+                    return;
+                  }
+
                   const res = await fetch(
                     apiUrl(`/workflows/${workflow._id}/run`),
                     {
@@ -510,6 +583,41 @@ export default function WorkflowDetailPage() {
               Export Workflow
             </Button>
           </div>
+
+        {validationErrors.length > 0 && (
+          <div className={`p-4 rounded-xl border mb-6 flex items-start justify-between transition-all duration-300 ${
+            validationErrors.some(e => e.severity === 'error') 
+              ? "bg-red-500/[0.03] border-red-500/20 text-red-600 dark:text-red-400"
+              : "bg-amber-500/[0.03] border-amber-500/20 text-amber-600 dark:text-amber-400"
+          }`}>
+            <div className="flex-1">
+              <h4 className="font-semibold text-sm">
+                {validationErrors.some(e => e.severity === 'error') 
+                  ? "❌ Critical Validation Errors Detected" 
+                  : "⚠️ Workflow Structure Warnings"}
+              </h4>
+              <p className="text-xs text-muted-foreground mt-1">
+                {validationErrors.some(e => e.severity === 'error')
+                  ? "This workflow cannot be executed until structural and configuration errors are resolved in the Configuration settings."
+                  : "There are structural or configuration suggestions for this workflow."}
+              </p>
+              <ul className="mt-3 space-y-1 text-xs">
+                {validationErrors.map((err, idx) => (
+                  <li key={idx} className="flex items-center gap-1.5 opacity-90">
+                    <span className="shrink-0">{err.severity === 'error' ? '❌' : '⚠️'}</span>
+                    <span className="font-semibold text-foreground">{err.stepName}:</span>
+                    <span>{err.message}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <Link href={`/workflows/${workflow._id}/builder`}>
+              <Button size="sm" variant="outline" className="shrink-0 ml-4">
+                Fix in Builder
+              </Button>
+            </Link>
+          </div>
+        )}
 
           <Card className="p-8">
             <h2 className="mb-6 text-xl font-semibold">Workflow Pipeline</h2>

@@ -15,6 +15,7 @@ import { apiUrl } from "@/lib/api";
 import { v4 as uuidv4 } from "uuid";
 import { Edge, applyNodeChanges, applyEdgeChanges } from "reactflow";
 import { X } from "lucide-react";
+import { validateWorkflow, ValidationError } from "@/utils/workflow-validation";
 
 type StepType =
   | "LLM"
@@ -134,11 +135,21 @@ function computeNodes(
   steps: any[],
   flowEdges: CustomEdge[],
   onDeleteNode: (id: string) => void,
+  validationErrors: ValidationError[] = [],
 ): StepNode[] {
   if (!steps?.length) return [];
 
   return steps.map((step, index) => {
     const schema = buildNodePreview(step, flowEdges, steps);
+    const nodeErrors = validationErrors.filter((e) => e.nodeId === step.id);
+    const hasError = nodeErrors.some((e) => e.severity === "error");
+    const hasWarning = nodeErrors.some((e) => e.severity === "warning");
+
+    const borderHex = hasError
+      ? "#ef4444"
+      : hasWarning
+        ? "#f59e0b"
+        : getNodeColor(step.type);
 
     return {
       id: step.id,
@@ -155,6 +166,14 @@ function computeNodes(
                 />
                 {step.name || "Untitled Step"}
               </span>
+
+              {(hasError || hasWarning) && (
+                <span className={`text-[10px] px-1 py-0.5 rounded font-bold shrink-0 ml-1 ${
+                  hasError ? "bg-red-500/10 text-red-500" : "bg-amber-500/10 text-amber-500"
+                }`}>
+                  {hasError ? "❌" : "⚠️"}
+                </span>
+              )}
 
               <button
                 type="button"
@@ -185,13 +204,36 @@ function computeNodes(
                 </div>
               ))}
             </div>
+
+            {nodeErrors.length > 0 && (
+              <div className="mt-3 pt-2 border-t border-dashed space-y-1 text-left border-muted-foreground/30">
+                {nodeErrors.slice(0, 3).map((err, i) => (
+                  <div
+                    key={i}
+                    className={`text-[9px] leading-snug p-1 rounded flex items-start gap-1 font-medium ${
+                      err.severity === "error"
+                        ? "bg-red-500/10 text-red-500 border border-red-500/20"
+                        : "bg-amber-500/10 text-amber-500 border border-amber-500/20"
+                    }`}
+                  >
+                    <span className="shrink-0">•</span>
+                    <span className="truncate">{err.message}</span>
+                  </div>
+                ))}
+                {nodeErrors.length > 3 && (
+                  <div className="text-[8px] text-muted-foreground text-center font-semibold pt-0.5">
+                    + {nodeErrors.length - 3} more issues
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         ),
       },
       style: {
         padding: "12px 16px",
         borderRadius: "12px",
-        border: `1px solid ${getNodeColor(step.type)}`,
+        border: `1px solid ${borderHex}`,
         background: "var(--card)",
         color: "var(--foreground)",
         fontSize: "14px",
@@ -200,7 +242,7 @@ function computeNodes(
         minWidth: 240,
         maxWidth: 240,
         textAlign: "center" as const,
-        boxShadow: `0 0 0 1px ${getNodeColor(step.type)}20, 0 2px 6px rgba(0,0,0,0.05)`,
+        boxShadow: `0 0 0 1px ${borderHex}20, 0 2px 6px rgba(0,0,0,0.05)`,
       },
     };
   });
@@ -222,6 +264,11 @@ export default function VisualBuilder({
   const [flowEdges, setFlowEdges] = useState<CustomEdge[]>(() => edges || []);
   const selectedStep = steps.find((s) => s.id === selectedNode?.id);
 
+  // Compute real-time workflow validation
+  const validation = validateWorkflow(steps, flowEdges);
+  const validationErrors = validation.errors;
+  const [isValidationPanelExpanded, setIsValidationPanelExpanded] = useState(false);
+
   useEffect(() => {
     onEdgesChange(flowEdges);
   }, [flowEdges, onEdgesChange]);
@@ -240,12 +287,12 @@ export default function VisualBuilder({
   );
 
   const [computedNodes, setComputedNodes] = useState(() =>
-    computeNodes(steps, flowEdges, deleteNode),
+    computeNodes(steps, flowEdges, deleteNode, validateWorkflow(steps, flowEdges).errors),
   );
 
   useEffect(() => {
-    setComputedNodes(computeNodes(steps, flowEdges, deleteNode));
-  }, [steps, flowEdges, deleteNode]);
+    setComputedNodes(computeNodes(steps, flowEdges, deleteNode, validationErrors));
+  }, [steps, flowEdges, deleteNode, validationErrors]);
 
   const [nodes, setNodes, _onNodesChange] = useNodesState(computedNodes);
 
@@ -494,14 +541,23 @@ export default function VisualBuilder({
         if (!step) return node;
 
         const isSelected = selectedNode?.id === node.id;
+        const nodeErrors = validationErrors.filter((e) => e.nodeId === node.id);
+        const hasError = nodeErrors.some((e) => e.severity === "error");
+        const hasWarning = nodeErrors.some((e) => e.severity === "warning");
+
+        const borderHex = hasError
+          ? "#ef4444"
+          : hasWarning
+            ? "#f59e0b"
+            : getNodeColor(step.type);
 
         const border = isSelected
-          ? "2px solid #3b82f6"
-          : `1px solid ${getNodeColor(step.type)}`;
+          ? `2px solid ${borderHex}`
+          : `1px solid ${borderHex}`;
 
         const boxShadow = isSelected
-          ? "0 0 0 2px rgba(59,130,246,.35), 0 4px 12px rgba(0,0,0,.25)"
-          : `0 0 0 1px ${getNodeColor(step.type)}20, 0 2px 6px rgba(0,0,0,0.05)`;
+          ? `0 0 0 2px ${borderHex}80, 0 4px 12px rgba(0,0,0,.25)`
+          : `0 0 0 1px ${borderHex}20, 0 2px 6px rgba(0,0,0,0.05)`;
 
         // ✅ prevent unnecessary re-renders
         if (
@@ -522,7 +578,7 @@ export default function VisualBuilder({
         };
       }),
     );
-  }, [selectedNode]);
+  }, [selectedNode, validationErrors, steps]);
 
   /* ---------- ADD NODE ---------- */
 
@@ -1170,6 +1226,82 @@ export default function VisualBuilder({
           </div>
         </div>
       )}
+
+      {/* ---------- VALIDATION SUMMARY PANEL ---------- */}
+      <div className="absolute z-20 bottom-4 left-1/2 -translate-x-1/2 w-[340px] md:w-[420px] bg-card border rounded-xl shadow-2xl overflow-hidden transition-all duration-300">
+        <div 
+          onClick={() => setIsValidationPanelExpanded(!isValidationPanelExpanded)}
+          className="flex items-center justify-between px-4 py-2.5 bg-muted/40 hover:bg-muted/70 cursor-pointer border-b transition-colors select-none"
+        >
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-xs text-foreground">Workflow Check</span>
+            {validationErrors.length === 0 ? (
+              <span className="text-[10px] text-green-500 bg-green-500/10 px-1.5 py-0.5 rounded font-medium flex items-center gap-0.5">
+                ✓ Ready
+              </span>
+            ) : (
+              <div className="flex gap-1">
+                {validationErrors.filter(e => e.severity === 'error').length > 0 && (
+                  <span className="text-[10px] text-red-500 bg-red-500/10 px-1.5 py-0.5 rounded font-medium">
+                    {validationErrors.filter(e => e.severity === 'error').length} Errors
+                  </span>
+                )}
+                {validationErrors.filter(e => e.severity === 'warning').length > 0 && (
+                  <span className="text-[10px] text-amber-500 bg-amber-500/10 px-1.5 py-0.5 rounded font-medium">
+                    {validationErrors.filter(e => e.severity === 'warning').length} Warnings
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          <button 
+            type="button"
+            className="text-muted-foreground hover:text-foreground text-[10px] font-semibold"
+          >
+            {isValidationPanelExpanded ? 'Collapse ▲' : 'Expand ▼'}
+          </button>
+        </div>
+
+        {isValidationPanelExpanded && (
+          <div className="max-h-[180px] overflow-y-auto p-2.5 space-y-1.5 bg-card">
+            {validationErrors.length === 0 ? (
+              <div className="text-center py-4 text-xs text-muted-foreground">
+                🎉 No issues detected! Safe to execute.
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {validationErrors.map((err, idx) => (
+                  <div
+                    key={idx}
+                    onClick={() => {
+                      const matchedNode = nodes.find(n => n.id === err.nodeId);
+                      if (matchedNode) {
+                        setSelectedNode(matchedNode);
+                      }
+                    }}
+                    className={`flex items-start gap-2 p-2 rounded-lg border text-[11px] cursor-pointer transition ${
+                      err.severity === 'error'
+                        ? 'bg-red-500/[0.02] border-red-500/10 hover:border-red-500/20 text-red-600 dark:text-red-400'
+                        : 'bg-amber-500/[0.02] border-amber-500/10 hover:border-amber-500/20 text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    <span className="shrink-0">{err.severity === 'error' ? '❌' : '⚠️'}</span>
+                    <div className="flex-1 min-w-0">
+                      <div className="font-semibold flex items-center justify-between">
+                        <span className="truncate">{err.stepName}</span>
+                        <span className="text-[8px] opacity-60 uppercase shrink-0 px-1 bg-muted rounded border ml-2">
+                          {err.category}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-muted-foreground leading-normal">{err.message}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

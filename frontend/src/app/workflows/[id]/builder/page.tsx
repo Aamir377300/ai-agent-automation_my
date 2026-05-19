@@ -25,6 +25,7 @@ import {
 import { AnimatePresence, motion } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
 import { apiUrl } from "@/lib/api";
+import { validateWorkflow } from "@/utils/workflow-validation";
 
 /* ---------------- TYPES ---------------- */
 
@@ -263,6 +264,8 @@ export default function WorkflowBuilderPage() {
   const { addToast } = useToast();
   const [edges, setEdges] = useState<any[]>([]);
   const { setContext, clearContext } = useAssistantContext();
+
+  const validation = validateWorkflow(steps, edges);
 
   async function fetchWorkflow() {
     try {
@@ -623,11 +626,21 @@ export default function WorkflowBuilderPage() {
         throw new Error("Failed to save workflow");
       }
 
-      addToast({
-        type: "success",
-        title: "Workflow saved",
-        description: "Your workflow steps were updated successfully",
-      });
+      const validationResult = validateWorkflow(steps, edges);
+      if (!validationResult.isValid) {
+        const errCount = validationResult.errors.filter(e => e.severity === 'error').length;
+        addToast({
+          type: "warning",
+          title: "Saved with Validation Issues",
+          description: `Workflow saved successfully, but has ${errCount} validation errors. Fix them before execution.`,
+        });
+      } else {
+        addToast({
+          type: "success",
+          title: "Workflow saved",
+          description: "Your workflow steps were updated successfully",
+        });
+      }
     } catch (err) {
       console.error("Save workflow failed:", err);
       addToast({
@@ -729,56 +742,87 @@ export default function WorkflowBuilderPage() {
 
             {builderMode === "list" && (
               <div className="mx-auto max-w-3xl space-y-4">
-                <AnimatePresence initial={false}>
-                  {steps.map((step, index) => (
-                    <motion.div
-                      key={step.id}
-                      layout
-                      initial={{ opacity: 0, y: 12, scale: 0.98 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -12, scale: 0.98 }}
-                      transition={{ duration: 0.2, ease: "easeOut" }}
-                    >
-                      <Card
-                        key={step.id}
-                        className="p-6 transition-shadow hover:shadow-lg"
-                        onClick={() => {
-                          const validStepType = (
-                            ["LLM", "HTTP", "Tool", "Delay"].includes(step.type)
-                              ? step.type
-                              : "LLM"
-                          ) as "LLM" | "HTTP" | "Tool" | "Delay";
-                          setContext({
-                            page: "workflow-builder",
-                            workflowId: id,
-                            workflowName: workflowName ?? undefined,
-                            status: "editing",
+                {validation.errors.length > 0 && (
+                  <div className={`p-4 rounded-xl border mb-6 flex items-start justify-between transition-all duration-300 ${
+                    validation.isValid 
+                      ? "bg-amber-500/[0.03] border-amber-500/20 text-amber-600 dark:text-amber-400"
+                      : "bg-red-500/[0.03] border-red-500/20 text-red-600 dark:text-red-400"
+                  }`}>
+                    <div>
+                      <h4 className="font-semibold text-sm">
+                        {validation.isValid ? "⚠️ Workflow has potential warnings" : "❌ Workflow has structure errors"}
+                      </h4>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        Please review and fix the issues below to ensure reliable execution.
+                      </p>
+                    </div>
+                    <div className="text-xs font-bold px-2 py-1 rounded bg-muted/40 text-foreground">
+                      {validation.errors.length} {validation.errors.length === 1 ? 'Issue' : 'Issues'}
+                    </div>
+                  </div>
+                )}
 
-                            builderSteps: steps
-                              .filter(
-                                (s) =>
-                                  s.type === "LLM" ||
-                                  s.type === "HTTP" ||
-                                  s.type === "Tool" ||
-                                  s.type === "Delay",
-                              )
-                              .map((s) => ({
-                                id: s.id,
-                                name: s.name,
-                                type: s.type as
-                                  | "LLM"
-                                  | "HTTP"
-                                  | "Delay"
-                                  | "Tool",
-                                summary: summarizeStep(s),
-                              })),
-                            stepId: step.id,
-                            stepName: step.name,
-                            stepType: validStepType,
-                            stepDescription: summarizeStep(step),
-                          });
-                        }}
+                <AnimatePresence initial={false}>
+                  {steps.map((step, index) => {
+                    const stepErrors = validation.errors.filter(e => e.nodeId === step.id);
+                    const hasError = stepErrors.some(e => e.severity === 'error');
+                    const hasWarning = stepErrors.some(e => e.severity === 'warning');
+
+                    return (
+                      <motion.div
+                        key={step.id}
+                        layout
+                        initial={{ opacity: 0, y: 12, scale: 0.98 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: -12, scale: 0.98 }}
+                        transition={{ duration: 0.2, ease: "easeOut" }}
                       >
+                        <Card
+                          key={step.id}
+                          className={`p-6 transition-shadow hover:shadow-lg ${
+                            hasError 
+                              ? "border-red-500/30 hover:shadow-red-500/5 bg-red-500/[0.01]" 
+                              : hasWarning 
+                                ? "border-amber-500/30 hover:shadow-amber-500/5 bg-amber-500/[0.01]" 
+                                : ""
+                          }`}
+                          onClick={() => {
+                            const validStepType = (
+                              ["LLM", "HTTP", "Tool", "Delay"].includes(step.type)
+                                ? step.type
+                                : "LLM"
+                            ) as "LLM" | "HTTP" | "Tool" | "Delay";
+                            setContext({
+                              page: "workflow-builder",
+                              workflowId: id,
+                              workflowName: workflowName ?? undefined,
+                              status: "editing",
+
+                              builderSteps: steps
+                                .filter(
+                                  (s) =>
+                                    s.type === "LLM" ||
+                                    s.type === "HTTP" ||
+                                    s.type === "Tool" ||
+                                    s.type === "Delay",
+                                )
+                                .map((s) => ({
+                                  id: s.id,
+                                  name: s.name,
+                                  type: s.type as
+                                    | "LLM"
+                                    | "HTTP"
+                                    | "Delay"
+                                    | "Tool",
+                                  summary: summarizeStep(s),
+                                })),
+                              stepId: step.id,
+                              stepName: step.name,
+                              stepType: validStepType,
+                              stepDescription: summarizeStep(step),
+                            });
+                          }}
+                        >
                         <div className="mb-4 flex items-center justify-between">
                           <div className="flex items-center gap-3">
                             <motion.span
@@ -793,6 +837,19 @@ export default function WorkflowBuilderPage() {
                             >
                               {step.type}
                             </Badge>
+
+                            {(hasError || hasWarning) && (
+                              <Badge
+                                variant="outline"
+                                className={
+                                  hasError 
+                                    ? "bg-red-500/10 text-red-500 border-red-500/20 font-semibold" 
+                                    : "bg-amber-500/10 text-amber-500 border-amber-500/20 font-semibold"
+                                }
+                              >
+                                {hasError ? "❌ Error" : "⚠️ Warning"}
+                              </Badge>
+                            )}
                           </div>
 
                           <Button
@@ -1279,10 +1336,33 @@ export default function WorkflowBuilderPage() {
                               </div>
                             </>
                           )}
+                          {stepErrors.length > 0 && (
+                            <div className="mt-6 pt-4 border-t border-dashed space-y-2 border-muted">
+                              <h5 className="text-xs font-semibold text-foreground/80">
+                                Issues detected:
+                              </h5>
+                              <div className="space-y-1.5">
+                                {stepErrors.map((err, i) => (
+                                  <div
+                                    key={i}
+                                    className={`text-xs p-2 rounded-lg border flex items-start gap-1.5 font-medium ${
+                                      err.severity === "error"
+                                        ? "bg-red-500/[0.02] text-red-600 border-red-500/10 dark:text-red-400"
+                                        : "bg-amber-500/[0.02] text-amber-600 border-amber-500/10 dark:text-amber-400"
+                                    }`}
+                                  >
+                                    <span className="shrink-0">{err.severity === "error" ? "❌" : "⚠️"}</span>
+                                    <span>{err.message}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </Card>
                     </motion.div>
-                  ))}
+                    );
+                  })}
                 </AnimatePresence>
 
                 <Button
